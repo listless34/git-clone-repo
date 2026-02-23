@@ -8,6 +8,8 @@ use std::{
     io::{Read, Result},
 };
 
+use crate::util::{get_dir_name, get_file_name};
+
 pub fn hash_objects_args(args: &[String]) -> Result<()> {
     match args[0].as_str() {
         "-w" => {
@@ -35,8 +37,8 @@ fn hash_file(filename: &str) -> Result<()> {
     encoder.write_all(&store)?;
     let compressed = encoder.finish()?;
 
-    let (dir_name, file_name) = (&op[..2], &op[2..]);
-    let dir_path = Path::new(".git/objects").join(dir_name);
+    let (dir_name, file_name) = (get_dir_name(&filename), get_file_name(&filename));
+    let dir_path = Path::new(".git").join("objects").join(dir_name);
     fs::create_dir_all(&dir_path)?;
 
     let mut output = File::create(dir_path.join(file_name))?;
