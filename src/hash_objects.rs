@@ -21,7 +21,7 @@ pub fn hash_objects_args(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn hash_file(filename: &str) -> Result<()> {
+pub fn hash_file(filename: &str) -> Result<String> {
     let mut input = File::open(filename)?;
     let mut buf = Vec::new();
     input.read_to_end(&mut buf)?;
@@ -45,5 +45,5 @@ fn hash_file(filename: &str) -> Result<()> {
     output.write_all(&compressed)?;
 
     println!("{op}");
-    Ok(())
+    Ok(op)
 }
