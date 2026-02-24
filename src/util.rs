@@ -11,8 +11,25 @@ pub fn verify_sha(sha: &str) -> bool {
 }
 
 pub fn get_header(buf: &[u8]) -> Option<&[u8]> {
-    let pos = buf.iter().position(|&b| b == 0)?;
-    Some(&buf[..pos])
+    if buf.is_empty() {
+        return None;
+    }
+
+    match buf.iter().position(|&b| b == 0) {
+        Some(pos) => Some(&buf[..pos]),
+        None => Some(buf),
+    }
+}
+
+pub fn get_line_breakers(buf: &[u8]) -> Option<(&[u8], usize)> {
+    if buf.is_empty() {
+        return None;
+    }
+
+    match buf.iter().position(|&byte| byte == b'\n') {
+        Some(pos) => Some((&buf[..pos], pos + 1)),
+        None => Some((buf, buf.len())),
+    }
 }
 
 #[cfg(test)]
@@ -50,5 +67,14 @@ mod tests {
         let first_null_char = get_header(&sha).unwrap();
 
         assert_eq!(first_null_char, "50e2601cfc8".as_bytes());
+    }
+
+    #[test]
+    fn verify_spilt_at_new_line() {
+        let buf = "50e2601cfc8\n15d96c43f5c67a64f1ce447\n8eab4f".as_bytes();
+        let (file_name, index) = get_line_breakers(buf).unwrap();
+
+        assert_eq!(file_name, "50e2601cfc8".as_bytes());
+        assert_eq!(index, 11);
     }
 }
