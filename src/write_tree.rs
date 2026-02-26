@@ -1,28 +1,24 @@
 use crate::hash_objects::hash_file;
-use crate::util::get_line_breakers;
+use crate::util::{get_dir_name, get_file_name, get_line_breakers};
+use flate2::{Compression, write::ZlibEncoder};
+use hex;
 use is_executable::IsExecutable;
-use std::fs;
-use std::io::{Read, Result};
+use sha1::{Digest, Sha1};
+use std::fs::{self, File, create_dir_all};
+use std::io::{Read, Result, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 struct TreeStructure {
     file_permission: String,
-    file_type: String,
     file_sha: String,
     file_name: String,
 }
 
 impl TreeStructure {
-    fn new(
-        file_permission: String,
-        file_type: String,
-        file_sha: String,
-        file_name: String,
-    ) -> Result<Self> {
+    fn new(file_permission: String, file_sha: String, file_name: String) -> Result<Self> {
         Ok(Self {
             file_permission,
-            file_type,
             file_sha,
             file_name,
         })
@@ -45,87 +41,59 @@ impl FilePermissions {
     }
 }
 
-#[derive(Debug)]
-struct FileStructure {
-    blob: Vec<PathBuf>,
-    tree: Vec<PathBuf>,
-}
+struct FileStructure;
 
 impl FileStructure {
-    fn new(folder_content: Vec<&PathBuf>) -> Result<Self> {
-        let tree: Vec<PathBuf> = folder_content
-            .iter()
-            .filter(|&&file| file.is_dir())
-            .map(|&p| p.clone())
-            .collect();
+    fn create_hashes(folder_content: &[PathBuf], dir_path: &Path) -> Result<Vec<TreeStructure>> {
+        let mut out = Vec::with_capacity(folder_content.len());
 
-        let blob: Vec<PathBuf> = folder_content
-            .iter()
-            .filter(|&&file| file.is_file())
-            .map(|&p| p.clone())
-            .collect();
+        for file in folder_content {
+            let full_path = match dir_path.join(file).canonicalize() {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
 
-        Ok(Self { blob, tree })
-    }
-
-    fn create_hashes(folder_content: Vec<&PathBuf>) -> Result<()> {
-        let Self { blob, tree } = FileStructure::new(folder_content.clone())?;
-
-        let file_hashes: Vec<String> = folder_content
-            .iter()
-            .map(|&file| {
-                if blob.contains(file) {
-                    hash_file(file.to_str().unwrap()).unwrap();
-                } else {
-                    get_files_from_dir(file.to_string_lossy().to_string().as_str()).unwrap();
+            let sha = if full_path.is_file() {
+                match hash_file(full_path.to_str().unwrap()) {
+                    Ok(s) => s,
+                    Err(_) => continue,
                 }
-            })
-            .collect();
-
-        let file_permissions: Vec<String> = folder_content
-            .iter()
-            .map(|&file| {
-                if blob.contains(file) {
-                    match file.is_executable() {
-                        true => FilePermissions::Executable.value(),
-                        false => FilePermissions::Regular.value(),
-                    }
-                } else {
-                    FilePermissions::Directory.value()
+            } else {
+                match write_tree(full_path.to_str().unwrap()) {
+                    Ok(s) => s,
+                    Err(_) => continue,
                 }
-            })
-            .collect();
+            };
 
-        let file_type: Vec<String> = folder_content
-            .iter()
-            .map(|&file| match tree.contains(file) {
-                true => String::from("tree"),
-                false => String::from("blob"),
-            })
-            .collect();
+            let permission = if full_path.is_file() {
+                if full_path.is_executable() {
+                    FilePermissions::Executable.value()
+                } else {
+                    FilePermissions::Regular.value()
+                }
+            } else {
+                FilePermissions::Directory.value()
+            };
 
-        let mut file = Vec::new();
-        for (index, &value) in folder_content.iter().enumerate() {
-            file.push(TreeStructure::new(
-                file_permissions[index].clone(),
-                file_type[index].clone(),
-                file_hashes[index].clone(),
-                value.to_string_lossy().to_string(),
-            ))
+            out.push(TreeStructure::new(
+                permission,
+                sha,
+                file.to_string_lossy().into_owned(),
+            )?);
         }
 
-        dbg!(file);
-
-        Ok(())
+        Ok(out)
     }
 }
 
-pub fn write_tree() -> Result<()> {
-    let files_list = get_files_from_dir("./")?;
-
-    let mut gitignore = fs::File::open(".gitignore")?;
+pub fn write_tree(path: &str) -> Result<String> {
+    let files_list = get_files_from_dir(path)?;
     let mut buf = Vec::new();
-    gitignore.read_to_end(&mut buf).unwrap();
+    let gitignore_path = Path::new(path).join(".gitignore");
+
+    if let Ok(mut gitignore) = fs::File::open(gitignore_path) {
+        gitignore.read_to_end(&mut buf)?;
+    }
 
     let file_names = get_all_names(&buf)?;
     let file_names: Vec<String> = file_names
@@ -133,24 +101,69 @@ pub fn write_tree() -> Result<()> {
         .map(|ele| {
             ele.as_str()
                 .strip_prefix("/")
-                .unwrap_or_else(|| ele)
+                .unwrap_or(ele)
                 .strip_suffix("/")
-                .unwrap_or_else(|| ele)
+                .unwrap_or(ele)
                 .to_string()
         })
         .collect();
 
-    let mut files_list: Vec<&PathBuf> = files_list
-        .iter()
-        .filter(|&file| !file_names.contains(&file.to_string_lossy().to_string()))
+    let mut files_list: Vec<PathBuf> = files_list
+        .into_iter()
+        .filter(|file| !file_names.contains(&file.to_string_lossy().to_string()))
         .collect();
 
-    files_list.sort_by(|&a, &b| a.to_str().iter().nth(0).cmp(&b.to_str().iter().nth(0)));
+    files_list.sort();
 
-    let s = FileStructure::create_hashes(files_list)?;
-    dbg!(s);
+    let (files_hash, content) = write_file(&files_list, Path::new(path))?;
 
-    Ok(())
+    let dir_name = get_dir_name(&files_hash);
+    let file_name = get_file_name(&files_hash);
+
+    let git_path = Path::new("./").join(".git").join("objects").join(dir_name);
+    create_dir_all(&git_path)?;
+
+    let object_path = git_path.join(file_name);
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&content)?;
+    let compressed = encoder.finish()?;
+
+    let mut file = File::create(object_path)?;
+    file.write_all(&compressed)?;
+    file.flush()?;
+
+    Ok(files_hash)
+}
+
+fn write_file(files_list: &[PathBuf], path: &Path) -> Result<(String, Vec<u8>)> {
+    let files_content = FileStructure::create_hashes(files_list, path)?;
+    let mut body = Vec::new();
+
+    for content in files_content.iter() {
+        write!(
+            &mut body,
+            "{} {}\0",
+            content.file_permission, content.file_name
+        )?;
+
+        let sha_bytes = hex::decode(&content.file_sha)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad sha"))?;
+
+        body.extend_from_slice(&sha_bytes);
+    }
+
+    let header = format!("tree {}\0", body.len());
+
+    let mut store = Vec::new();
+    store.extend_from_slice(header.as_bytes());
+    store.extend_from_slice(&body);
+
+    let mut hasher = Sha1::new();
+    hasher.update(&store);
+    let hash = format!("{:x}", hasher.finalize());
+
+    Ok((hash, store))
 }
 
 fn get_files_from_dir(dir_name: &str) -> Result<Vec<PathBuf>> {
@@ -161,8 +174,14 @@ fn get_files_from_dir(dir_name: &str) -> Result<Vec<PathBuf>> {
     for entry in dir_list {
         let entry = entry?;
         let full_path = entry.path();
-        let relative = full_path.strip_prefix(path).unwrap();
 
+        if let Some(name) = full_path.file_name() {
+            if name == ".git" || name == "target" {
+                continue;
+            }
+        }
+
+        let relative = full_path.strip_prefix(path).unwrap();
         files_list.push(relative.to_path_buf());
     }
 
@@ -181,7 +200,7 @@ fn get_all_names(buf: &[u8]) -> Result<Vec<String>> {
                 std::io::ErrorKind::InvalidData,
                 "Parser did not advance",
             ));
-        };
+        }
 
         let file = String::from_utf8_lossy(value).to_string();
         file_names.push(file);
